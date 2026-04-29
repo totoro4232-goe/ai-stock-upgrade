@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>AI 주식투자 분석 Studio</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <style>
+      .line-clamp-2 {
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        line-clamp: 2;
+        overflow: hidden;
+      }
+    </style>
+  </head>
+  <body class="bg-slate-100">
+    <div id="root"></div>
+    <script type="text/babel">
+      const { useEffect, useMemo, useRef, useState } = React;
+      const MENUS = [
+        { id: 'morning', name: '모닝브리핑', icon: '🌅' }, { id: 'recommend', name: '종목발굴', icon: '💡' },
+        { id: 'discovery', name: '내종목', icon: '🔍' }, { id: 'fundamental', name: '재무', icon: '📊' },
+        { id: 'valuation', name: '밸류', icon: '💰' }, { id: 'technical', name: '기술적', icon: '📈' },
+        { id: 'qualitative', name: '질적', icon: '🧠' }, { id: 'risk', name: '리스크', icon: '⚠️' },
+        { id: 'portfolio', name: '포트폴리오', icon: '💼' }, { id: 'etf', name: 'ETF', icon: '🏦' }, { id: 'terms', name: '용어', icon: '📖' }
+      ];
+      const KOREA_STOCKS = ['삼성전자', 'SK하이닉스', 'NAVER', '카카오', 'LG에너지솔루션', '현대차', '셀트리온'];
+      const US_STOCKS = ['Apple', 'Microsoft', 'NVIDIA', 'Tesla', 'Google', 'Amazon', 'Meta'];
+      const ETF_LIST = [{ name: 'SPY', desc: 'S&P500', country: '🇺🇸' }, { name: 'QQQ', desc: '나스닥100', country: '🇺🇸' }, { name: 'KODEX 200', desc: 'KOSPI200', country: '🇰🇷' }];
+      const TERMS = {
+        basic: [{ term: 'PER', full: '주가수익비율', desc: '주가/EPS', detail: '업종 평균과 비교 필수', example: 'PER 12(반도체) vs 25(플랫폼) 단순비교 금지' }],
+        financial: [{ term: 'FCF', full: '잉여현금흐름', desc: '영업현금-투자지출', detail: '3년 연속 양수 우대', example: '순이익 증가해도 FCF 음수면 경고' }],
+        valuation: [{ term: '안전마진', full: 'Margin of Safety', desc: '적정가 대비 할인', detail: '고변동 성장주 25% 이상 권장', example: '적정가 10만원 -> 7.5만원 매수기준(25%)' }],
+        etf: [{ term: '추적오차', full: 'Tracking Error', desc: 'ETF-지수 수익률 차이', detail: '작을수록 좋음', example: '지수+10, ETF+9.3 -> 0.7%' }],
+        trading: [{ term: '손절', full: 'Stop Loss', desc: '손실 제한 규칙', detail: '매수 전 손절가 설정', example: '10만원 매수, 9.2만원 이탈 시 축소' }],
+        technical: [{ term: 'RSI', full: '상대강도지수', desc: '과매수/과매도', detail: '70 이상 과열, 30 이하 과매도', example: 'RSI 75라도 거래량 동반 추세면 지속 가능' }]
+      };
+      const STORAGE = { history: 'stock_prompt_history_clean_v1' };
+      const nowTs = () => { const d = new Date(); return `${d.getFullYear()}년 ${d.getMonth()+1}월 ${d.getDate()}일 ${d.getHours()}:${String(d.getMinutes()).padStart(2,'0')} (KST)`; };
+      const base = () => `📅 분석 요청 시점: ${nowTs()}\n⚠️ 반드시 최신 웹 검색 데이터를 반영하세요.\n---\n`;
+
+      function App() {
+        const [menu, setMenu] = useState('recommend');
+        const [selected, setSelected] = useState([]);
+        const [q, setQ] = useState('');
+        const [prompt, setPrompt] = useState('');
+        const [history, setHistory] = useState([]);
+        const [termCategory, setTermCategory] = useState('basic');
+        const [expanded, setExpanded] = useState(null);
+        const inputRef = useRef(null);
+        const [fundamentalOpt, setFundamentalOpt] = useState({ analysisType: '종합분석', focusArea: 'ROE' });
+        const [valuationOpt, setValuationOpt] = useState({ method: '종합', safetyMargin: '20%' });
+        const [riskOpt, setRiskOpt] = useState({ scenario: '3가지', stopLoss: '15%' });
+
+        useEffect(() => { try { const h = localStorage.getItem(STORAGE.history); if (h) setHistory(JSON.parse(h)); } catch (_e) {} }, []);
+        useEffect(() => { localStorage.setItem(STORAGE.history, JSON.stringify(history)); }, [history]);
+        useEffect(() => { if (prompt) setHistory((p) => [{ id: Date.now(), menu, prompt }, ...p].slice(0, 20)); }, [prompt]);
+
+        const filteredK = useMemo(() => KOREA_STOCKS.filter((s) => s.toLowerCase().includes(q.toLowerCase())), [q]);
+        const filteredU = useMemo(() => US_STOCKS.filter((s) => s.toLowerCase().includes(q.toLowerCase())), [q]);
+        const filteredE = useMemo(() => ETF_LIST.filter((e) => `${e.name} ${e.desc}`.toLowerCase().includes(q.toLowerCase())), [q]);
+        const selectedList = selected.join(', ');
+        const toggle = (s) => setSelected((p) => (p.includes(s) ? p.filter((x) => x !== s) : [...p, s]));
+
+        const generate = () => {
+          if (['discovery','fundamental','valuation','technical','qualitative','risk','portfolio','etf'].includes(menu) && !selected.length) return alert('종목/ETF를 선택해주세요.');
+          if (menu === 'fundamental') return setPrompt(`${base()}📊 재무 분석 (${fundamentalOpt.analysisType}, 중점=${fundamentalOpt.focusArea})\n대상: ${selectedList}\n\n출력형식:\n1) 재무 진단표(ROE/ROA/영업이익률/부채비율/이자보상배율/FCF)\n2) 듀퐁 분석표\n3) 리스크 경고 3개\n4) 점수화 표(수익성40/안정성30/성장성30)\n5) 결론(매수구간/손절/목표가)\n\n30년 노하우: FCF 3년 연속 양수 여부 최우선.`);
+          if (menu === 'valuation') return setPrompt(`${base()}💰 밸류 분석 (${valuationOpt.method}, 안전마진=${valuationOpt.safetyMargin})\n대상: ${selectedList}\n\n출력형식:\n1) 멀티플 적정가 표(PER/PBR/EV-EBITDA/DCF)\n2) 시나리오 표(보수/기본/낙관)\n3) 안전마진 적용 매수가 표\n4) 민감도 분석(할인율±1%p)\n5) 최종 결론(1순위/진입가/손절가/목표가)\n\n30년 노하우: 적정가보다 손실제한 구조가 먼저.`);
+          if (menu === 'risk') return setPrompt(`${base()}⚠️ 리스크 분석 (${riskOpt.scenario}, 손절=${riskOpt.stopLoss})\n대상: ${selectedList}\n\n출력형식:\n1) 리스크 스코어카드(변동성/실적/밸류/이벤트)\n2) Bull/Base/Bear 시나리오 표\n3) 기대값 계산(Σ 확률*수익률)\n4) 손실관리 표(손절/익절/권장비중)\n5) 실행규칙(급락장 대응)\n\n초보자 가드레일: 단일종목 20% 초과 금지, 레버리지 금지.`);
+          return setPrompt(`${base()}${MENUS.find((m) => m.id === menu)?.name} 프롬프트\n대상: ${selectedList || '선택 없음'}\n실시간 데이터 조회 기반으로 표 형식 결과를 작성하세요.`);
+        };
+
+        return (
+          <div className="min-h-screen bg-gradient-to-br from-slate-100 via-indigo-50 to-cyan-50 text-slate-800">
+            <header className="sticky top-0 bg-white/80 border-b backdrop-blur z-20">
+              <div className="max-w-6xl mx-auto p-4">
+                <h1 className="text-xl font-black bg-gradient-to-r from-indigo-600 to-cyan-500 bg-clip-text text-transparent">AI 주식투자 분석 Studio</h1>
+                <div className="mt-3 flex gap-2 overflow-x-auto pb-1">
+                  {MENUS.map((m) => <button key={m.id} onClick={() => setMenu(m.id)} className={`px-3 py-2 rounded-xl text-sm ${menu===m.id?'bg-slate-900 text-white':'bg-white border'}`}>{m.icon} {m.name}</button>)}
+                </div>
+              </div>
+            </header>
+
+            <main className="max-w-6xl mx-auto p-4 space-y-4">
+              <div className="rounded-3xl bg-white/80 border p-4">
+                {menu === 'fundamental' && <div className="grid md:grid-cols-2 gap-2"><select className="p-2 border rounded-xl" value={fundamentalOpt.analysisType} onChange={(e) => setFundamentalOpt((p)=>({...p,analysisType:e.target.value}))}>{['종합분석','비교분석','심층분석'].map((o)=><option key={o}>{o}</option>)}</select><select className="p-2 border rounded-xl" value={fundamentalOpt.focusArea} onChange={(e)=>setFundamentalOpt((p)=>({...p,focusArea:e.target.value}))}>{['ROE','안정성','성장성'].map((o)=><option key={o}>{o}</option>)}</select></div>}
+                {menu === 'valuation' && <div className="grid md:grid-cols-2 gap-2"><select className="p-2 border rounded-xl" value={valuationOpt.method} onChange={(e)=>setValuationOpt((p)=>({...p,method:e.target.value}))}>{['상대가치','절대가치','종합'].map((o)=><option key={o}>{o}</option>)}</select><select className="p-2 border rounded-xl" value={valuationOpt.safetyMargin} onChange={(e)=>setValuationOpt((p)=>({...p,safetyMargin:e.target.value}))}>{['10%','20%','30%','40%'].map((o)=><option key={o}>{o}</option>)}</select></div>}
+                {menu === 'risk' && <div className="grid md:grid-cols-2 gap-2"><select className="p-2 border rounded-xl" value={riskOpt.scenario} onChange={(e)=>setRiskOpt((p)=>({...p,scenario:e.target.value}))}>{['3가지','5가지','7가지'].map((o)=><option key={o}>{o}</option>)}</select><select className="p-2 border rounded-xl" value={riskOpt.stopLoss} onChange={(e)=>setRiskOpt((p)=>({...p,stopLoss:e.target.value}))}>{['10%','15%','20%','25%'].map((o)=><option key={o}>{o}</option>)}</select></div>}
+                {menu !== 'terms' && <button onClick={generate} className="mt-3 w-full py-3 rounded-2xl bg-gradient-to-r from-indigo-600 to-cyan-500 text-white font-bold">✨ 프롬프트 생성</button>}
+              </div>
+
+              {menu !== 'terms' && (
+                <div className="rounded-3xl bg-white/80 border p-4">
+                  <h3 className="font-bold mb-2">종목/ETF 선택</h3>
+                  <div className="grid md:grid-cols-[1fr_auto] gap-2 mb-2">
+                    <input ref={inputRef} className="p-2 border rounded-xl" onKeyDown={(e)=>{if(e.key==='Enter'){const v=inputRef.current.value.trim();if(v){toggle(v);inputRef.current.value='';}}}} placeholder="직접 입력 후 Enter" />
+                    <button onClick={()=>{const v=inputRef.current.value.trim();if(v){toggle(v);inputRef.current.value='';}}} className="px-4 rounded-xl bg-slate-900 text-white">추가</button>
+                  </div>
+                  <input className="w-full p-2 border rounded-xl mb-2" value={q} onChange={(e)=>setQ(e.target.value)} placeholder="검색" />
+                  <div className="flex flex-wrap gap-2 mb-2">{selected.map((s)=><button key={s} onClick={()=>toggle(s)} className="px-2 py-1 rounded-full bg-indigo-600 text-white text-xs">{s} ×</button>)}</div>
+                  {menu==='etf' ? <div className="flex flex-wrap gap-2">{filteredE.map((e)=><button key={e.name} onClick={()=>toggle(e.name)} className="px-3 py-1 border rounded-xl text-sm">{e.country} {e.name}</button>)}</div> : <><p className="text-xs mb-1">🇰🇷 한국</p><div className="flex flex-wrap gap-2 mb-2">{filteredK.map((s)=><button key={s} onClick={()=>toggle(s)} className="px-3 py-1 border rounded-xl text-sm">{s}</button>)}</div><p className="text-xs mb-1">🇺🇸 미국</p><div className="flex flex-wrap gap-2">{filteredU.map((s)=><button key={s} onClick={()=>toggle(s)} className="px-3 py-1 border rounded-xl text-sm">{s}</button>)}</div></>}
+                </div>
+              )}
+
+              {menu === 'terms' && (
+                <div className="rounded-3xl bg-white/80 border p-4">
+                  <div className="flex gap-2 mb-2 overflow-x-auto">{Object.keys(TERMS).map((k)=><button key={k} onClick={()=>{setTermCategory(k);setExpanded(null);}} className={`px-3 py-1 rounded-xl ${termCategory===k?'bg-slate-900 text-white':'bg-white border'}`}>{k}</button>)}</div>
+                  {TERMS[termCategory].map((t,i)=><div key={t.term} className="border rounded-xl mb-2"><button className="w-full text-left p-3" onClick={()=>setExpanded(expanded===i?null:i)}><b className="text-indigo-700">{t.term}</b> <span className="text-xs text-slate-500">({t.full})</span><p className="text-sm">{t.desc}</p></button>{expanded===i && <div className="px-3 pb-3"><div className="p-2 bg-indigo-50 rounded-lg text-sm">{t.detail}</div><div className="p-2 bg-amber-50 rounded-lg text-sm mt-2"><b>실전 예시:</b> {t.example}</div></div>}</div>)}
+                </div>
+              )}
+
+              {menu !== 'terms' && (
+                <div className="rounded-3xl bg-white/80 border p-4 text-sm grid md:grid-cols-2 gap-2">
+                  <div className="p-3 bg-rose-50 rounded-xl">금지: 몰빵, 손절 없는 매수, 레버리지</div>
+                  <div className="p-3 bg-indigo-50 rounded-xl">원칙: 시나리오 3개, 분할매수, 월 1회 점검</div>
+                </div>
+              )}
+
+              {prompt && (
+                <div className="rounded-3xl bg-white/80 border p-4">
+                  <div className="flex gap-2 mb-2">
+                    <button onClick={async()=>{await navigator.clipboard.writeText(prompt);alert('복사 완료');}} className="px-4 py-2 rounded-xl bg-indigo-600 text-white">복사</button>
+                    <button onClick={()=>setPrompt('')} className="px-4 py-2 rounded-xl bg-slate-200">초기화</button>
+                  </div>
+                  <textarea readOnly value={prompt} className="w-full h-72 p-3 border rounded-xl bg-slate-50 text-xs font-mono" />
+                </div>
+              )}
+
+              <div className="rounded-3xl bg-white/80 border p-4">
+                <h3 className="font-bold mb-2">히스토리</h3>
+                <div className="space-y-2 max-h-64 overflow-y-auto">
+                  {history.map((h)=><button key={h.id} onClick={()=>{setMenu(h.menu);setPrompt(h.prompt);}} className="w-full p-2 border rounded-xl text-left"><p className="text-xs text-slate-500">{h.menu}</p><p className="text-xs line-clamp-2">{h.prompt}</p></button>)}
+                </div>
+              </div>
+            </main>
+          </div>
+        );
+      }
+      ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+    </script>
+  </body>
+</html>
